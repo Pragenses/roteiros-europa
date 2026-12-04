@@ -532,7 +532,7 @@ const DEFAULT_TEMPLATE = `<div style="font-family:Arial,sans-serif;font-size:14p
 <ul>
 <li><b>Group Name:</b> {{groupName}}</li>
 <li><b>Travel Dates:</b> {{checkIn}} – {{checkOut}}</li>
-<li><b>Accommodation Needs:</b> 18 rooms in total ( 16 twin/dbl + 2 sngl )</li>
+<li><b>Accommodation Needs:</b> {{rooms}}</li>
 <li><b>Room Breakdown:</b> twin/dbl rooms and single rooms. Our groups need at least 50% of twin rooms with separated beds.</li>
 <li>If available, please also provide pricing for triple rooms or double rooms with an extra bed as an alternative.</li>
 </ul>
@@ -613,6 +613,114 @@ const TPL_CANCELLATION = `<div style="font-family:Arial,sans-serif;font-size:14p
 --<br>
 {{signature}}</p>
 </div>`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POKOJE V POPTÁVCE — značka {{rooms}} se při odeslání nahradí textem složeným
+// z roletek (TWIN/DBL + SNGL), nebo ručně napsaným textem, pokud je vyplněný.
+// ─────────────────────────────────────────────────────────────────────────────
+// Starý napevno vepsaný text ("18 rooms in total ( 16 twin/dbl + 2 sngl )").
+const ROOMS_LITERAL_RE = /\d+\s*rooms\s+in\s+total\s*\([^)]*\)/i;
+function roomsText(dbl, sgl, custom) {
+  if (String(custom || '').trim()) return String(custom).trim();
+  const d = parseInt(dbl, 10) || 0, s = parseInt(sgl, 10) || 0;
+  const parts = [];
+  if (d) parts.push(`${d} twin/dbl`);
+  if (s) parts.push(`${s} sngl`);
+  return `${d + s} rooms in total ( ${parts.join(' + ') || '—'} )`;
+}
+
+// Verze oprav šablon. Při otevření Poptávky se každá šablona s nižší verzí
+// jednou automaticky opraví (původní text se uloží do `bodyBeforeFix`).
+const TEMPLATE_FIX_VERSION = 2;
+
+// Jednotný obal emailu (písmo, velikost). Přidá se při odeslání, kdyby ho
+// uživatel v editoru omylem smazal.
+const EMAIL_WRAP_OPEN = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;max-width:650px">';
+
+// Vyčištění HTML vloženého z jiného programu (Word, Gmail, web…): nechá jen
+// základní formátování, které emailové programy zobrazí správně.
+const SAFE_TAGS = new Set(['B','STRONG','I','EM','U','S','STRIKE','P','BR','UL','OL','LI','A','SPAN','DIV','HR','BLOCKQUOTE','H1','H2','H3','FONT','SUB','SUP']);
+const DROP_TAGS = new Set(['SCRIPT','STYLE','META','TITLE','LINK','HEAD','XML','IFRAME','OBJECT','IMG','SVG','NOSCRIPT']);
+const SAFE_STYLES = ['font-weight','font-style','text-decoration','color','background-color','text-align','margin-left','padding-left'];
+function sanitizeEmailHtml(html) {
+  if (typeof DOMParser === 'undefined') return html;
+  const docIn = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const out = document.createElement('div');
+  const walk = (node, parent) => {
+    node.childNodes.forEach(n => {
+      if (n.nodeType === 3) { parent.appendChild(document.createTextNode(n.nodeValue)); return; }
+      if (n.nodeType !== 1) return;                 // komentáře apod. pryč
+      const tag = n.tagName.toUpperCase();
+      if (DROP_TAGS.has(tag) || tag.includes(':')) {
+        // Wordovské značky (o:p…) — obsah ponechat, značku ne
+        if (tag.includes(':')) walk(n, parent);
+        return;
+      }
+      if (!SAFE_TAGS.has(tag)) { walk(n, parent); return; }
+      const el = document.createElement(tag === 'FONT' ? 'SPAN' : tag);
+      if (tag === 'A') {
+        const href = n.getAttribute('href') || '';
+        if (/^(https?:|mailto:)/i.test(href)) el.setAttribute('href', href);
+      }
+      const st = [];
+      SAFE_STYLES.forEach(k => { const v = n.style && n.style.getPropertyValue(k); if (v) st.push(`${k}:${v}`); });
+      if (tag === 'FONT' && n.getAttribute('color')) st.push(`color:${n.getAttribute('color')}`);
+      if (st.length) el.setAttribute('style', st.join(';'));
+      walk(n, el);
+      parent.appendChild(el);
+    });
+  };
+  walk(docIn.body, out);
+  return out.innerHTML;
+}
+
+// Jak by prohlížeč zapsal dané HTML — kvůli porovnání "je šablona upravená?"
+// (editor si HTML po svém přeuspořádá, i když se nic nezměnilo).
+function normalizeHtml(html) {
+  if (typeof document === 'undefined') return String(html || '');
+  const d = document.createElement('div');
+  d.innerHTML = String(html || '');
+  return d.innerHTML.trim();
+}
+
+// Mezery mezi odstavci a odrážky se do emailu zapíšou napevno, aby email
+// vypadal stejně v Gmailu, Outlooku i na mobilu — a stejně jako v editoru
+// (EMAIL_EDITOR_CSS níže používá stejné hodnoty).
+function inlineEmailSpacing(html) {
+  if (typeof document === 'undefined') return html;
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  const add = (el, css) => {
+    const cur = el.getAttribute('style') || '';
+    const missing = css.split(';').filter(rule => rule && !new RegExp('(^|;)\\s*' + rule.split(':')[0] + '\\s*:').test(cur));
+    if (missing.length) el.setAttribute('style', (cur ? cur.replace(/;?\s*$/, ';') : '') + missing.join(';'));
+  };
+  d.querySelectorAll('p').forEach(el => add(el, 'margin:0 0 10px 0'));
+  d.querySelectorAll('ul,ol').forEach(el => add(el, el.parentElement && el.parentElement.closest('li') ? 'margin:2px 0 2px 0;padding-left:24px' : 'margin:0 0 10px 0;padding-left:24px'));
+  d.querySelectorAll('li').forEach(el => add(el, 'margin:0 0 2px 0'));
+  return d.innerHTML;
+}
+const EMAIL_EDITOR_CSS = `
+.email-edit p { margin: 0 0 10px 0; }
+.email-edit ul, .email-edit ol { margin: 0 0 10px 0; padding-left: 24px; }
+.email-edit li ul, .email-edit li ol { margin: 2px 0; }
+.email-edit li { margin: 0 0 2px 0; }
+.email-edit ul { list-style: disc; } .email-edit ul ul { list-style: circle; } .email-edit ol { list-style: decimal; }
+.email-edit a { color: #1565c0; text-decoration: underline; }
+.email-edit hr { border: none; border-top: 1px solid #ccc; margin: 10px 0; }
+`;
+
+// Údaje, které jde vložit do textu emailu tlačítkem "Vložit údaj".
+const EMAIL_MARKERS = [
+  ['{{groupName}}', 'Název skupiny (+ ID zakázky)'],
+  ['{{checkIn}}', 'Check-in'],
+  ['{{checkOut}}', 'Check-out'],
+  ['{{rooms}}', 'Pokoje (z roletek)'],
+  ['{{optionDate}}', 'Option date'],
+  ['{{freeRatio}}', '1 zdarma za X placených'],
+  ['{{offerNumber}}', 'ID zakázky'],
+  ['{{signature}}', 'Podpis'],
+];
 
 // Výchozí šablony. Zapíšou se do databáze jen tehdy, když je kolekce
 // `emailTemplates` prázdná — jakmile si je uživatel upraví, nic je nepřepíše.
@@ -724,6 +832,15 @@ export default function Hotels({ navigate, colors, navParams }) {
   // {{optionDate}}, aby se nemuselo dopisovat ručně.
   const [optionDate, setOptionDate]   = useState('');
   const [freeRatio, setFreeRatio]     = useState('20');
+  // Pokoje do poptávky: výchozí 16 TWIN/DBL + 2 SNGL; vlastní text má přednost.
+  const [roomsDbl, setRoomsDbl]       = useState('16');
+  const [roomsSgl, setRoomsSgl]       = useState('2');
+  const [roomsCustom, setRoomsCustom] = useState('');
+  // Zvýší se pokaždé, když se do editoru nahrává nový text (jiná šablona,
+  // obnovení, uložení) — editor se tím překreslí s novým obsahem.
+  const [editorNonce, setEditorNonce] = useState(0);
+  // Jen pro překreslení náhledu a kontroly podpisu po úpravě v editoru.
+  const [, setPreviewTick] = useState(0);
   const [emailBody, setEmailBody]     = useState(DEFAULT_TEMPLATE);
   const [editMode, setEditMode]       = useState('visual');
   // Šablony emailů uložené v databázi (kolekce `emailTemplates`).
@@ -733,26 +850,6 @@ export default function Hotels({ navigate, colors, navParams }) {
   const [templateId, setTemplateId]       = useState('first-inquiry');
   const [templatesError, setTemplatesError] = useState('');
   const [templateBusy, setTemplateBusy]   = useState(false);
-
-  const htmlToPlain = (html) => {
-    // If stored as plain text (during editing), return as-is
-    if (html.startsWith('<PLAIN>')) return html.slice(7, -8);
-    return html
-    .replace(/<p[^>]*>/gi, '')
-    .replace(/<\/p>/gi, '\n')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<\/li>/gi, '\n')
-    .replace(/<ul[^>]*>|<\/ul>|<ol[^>]*>|<\/ol>/gi, '')
-    .replace(/<strong[^>]*>(.*?)<\/strong>/gi, '$1')
-    .replace(/<b[^>]*>(.*?)<\/b>/gi, '$1')
-    .replace(/<span[^>]*>(.*?)<\/span>/gi, '$1')
-    .replace(/<div[^>]*>/gi, '').replace(/<\/div>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  };
 
   const plainToHtml = (text) => {
     const lines = text.split('\n');
@@ -857,14 +954,33 @@ export default function Hotels({ navigate, colors, navParams }) {
         }
         snap = await getDocs(collection(db, 'emailTemplates'));
       }
-      const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      let items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      // Jednorázová automatická oprava šablon (verze TEMPLATE_FIX_VERSION):
+      //  • zabudované šablony (První poptávka, Option date, Změna dat, Storno)
+      //    dostanou zpět čistou původní podobu — starý převod je rozhazoval,
+      //  • ve všech šablonách se napevno vepsané pokoje nahradí značkou {{rooms}}.
+      // Původní text zůstane v poli `bodyBeforeFix` a jde ho v editoru vrátit.
+      const fixed = [];
+      for (const t of items) {
+        if ((t.fixVersion || 0) >= TEMPLATE_FIX_VERSION) { fixed.push(t); continue; }
+        const builtin = BUILTIN_TEMPLATES.find(b => b.id === t.id);
+        let body = builtin ? builtin.body : String(t.body || '');
+        if (!body.includes('{{rooms}}')) body = body.replace(ROOMS_LITERAL_RE, '{{rooms}}');
+        const patch = { body, fixVersion: TEMPLATE_FIX_VERSION, fixedAt: serverTimestamp() };
+        if (!t.bodyBeforeFix) patch.bodyBeforeFix = t.body || '';
+        try {
+          await setDoc(doc(db, 'emailTemplates', t.id), patch, { merge: true });
+          fixed.push({ ...t, ...patch });
+        } catch (e) { fixed.push(t); }   // když se oprava nepovede, šablona zůstane jak byla
+      }
+      items = fixed;
       items.sort((a, b) => (a.order || 99) - (b.order || 99) || (a.name || '').localeCompare(b.name || ''));
       setTemplates(items);
       setTemplatesError('');
       // Která šablona má po načtení zůstat vybraná: po uložení ta samá,
       // po smazání první zbylá, při prvním otevření ta výchozí.
       const pick = items.find(t => t.id === selectId) || items[0];
-      if (pick) { setTemplateId(pick.id); setEmailBody(pick.body || DEFAULT_TEMPLATE); }
+      if (pick) { setTemplateId(pick.id); setEmailBody(pick.body || DEFAULT_TEMPLATE); setEditorNonce(n => n + 1); }
     } catch (e) {
       // Nevadí — pracuje se dál se zabudovanou šablonou.
       setTemplatesError(e.message || 'Šablony se nepodařilo načíst');
@@ -2638,11 +2754,20 @@ export default function Hotels({ navigate, colors, navParams }) {
     return d;
   };
 
+  // Aktuální HTML emailu: v editoru se bere přímo z něj (bez jakéhokoli
+  // převodu — co je vidět, to odejde), v režimu HTML ze stavu.
+  const legacyBody = (b) => String(b || '').startsWith('<PLAIN>') ? plainToHtml(String(b).slice(7, -8)) : String(b || '');
+  const currentTemplateHtml = () => {
+    if (editMode === 'visual' && visualEditorRef.current) return visualEditorRef.current.innerHTML;
+    return legacyBody(emailBody);
+  };
+
   const buildBody = () => {
-    const currentText = editMode === 'visual' && visualEditorRef.current
-      ? visualEditorRef.current.value
-      : null;
-    const base = currentText ? plainToHtml(currentText) : (emailBody.startsWith('<PLAIN>') ? plainToHtml(emailBody.slice(7, -8)) : emailBody);
+    let base = currentTemplateHtml();
+    // Starší šablona, kde jsou pokoje ještě vepsané napevno → i tak použít roletky.
+    if (!base.includes('{{rooms}}')) base = base.replace(ROOMS_LITERAL_RE, '{{rooms}}');
+    if (!/^\s*<div style="font-family/i.test(base)) base = EMAIL_WRAP_OPEN + base + '</div>';
+    base = inlineEmailSpacing(base);
     return base
     // Název skupiny se v textu vypisuje i s číslem zakázky ("Grupo X / BV-27004").
     // Dřív se to řešilo ručním dopsáním čísla do názvu skupiny; teď to dělá
@@ -2654,25 +2779,27 @@ export default function Hotels({ navigate, colors, navParams }) {
     .replace(/{{offerNumber}}/g, offerNumber.trim()||'[REFERENCE]')
     .replace(/{{optionDate}}/g, fmtDateEU(optionDate)||'[OPTION DATE]')
     .replace(/{{freeRatio}}/g, freeRatio||'20')
+    .replace(/{{rooms}}/g, roomsText(roomsDbl, roomsSgl, roomsCustom))
     .replace(/{{signature}}/g, SIGNATURES.find(s => s.id === signatureId)?.html || '');
   };
 
-  // Aktuální text editoru převedený do HTML — v režimu "Upravit" se bere
-  // z textového pole, v režimu HTML přímo ze stavu.
-  const currentTemplateHtml = () => {
-    const t = editMode === 'visual' && visualEditorRef.current ? visualEditorRef.current.value : null;
-    return t !== null ? plainToHtml(t) : emailBody;
-  };
-
-  // Porovnává se čistý text, ne HTML — převod tam a zpět mění formátování,
-  // takže porovnání HTML by hlásilo změnu i u nedotčené šablony.
+  // Je text upravený oproti uložené šabloně? Obě strany se nejdřív "přepíšou"
+  // stejně jako v editoru, aby nedotčená šablona nehlásila změnu.
   const isTemplateDirty = () => {
     const tpl = templates.find(t => t.id === templateId);
     if (!tpl) return false;
-    if (editMode === 'visual' && visualEditorRef.current) {
-      return visualEditorRef.current.value.trim() !== htmlToPlain(tpl.body || '').trim();
-    }
-    return String(emailBody).trim() !== String(tpl.body || '').trim();
+    return normalizeHtml(currentTemplateHtml()) !== normalizeHtml(legacyBody(tpl.body));
+  };
+
+  // Nahraje do editoru daný text (bez uložení).
+  const loadIntoEditor = (html) => { setEmailBody(html); setEditorNonce(n => n + 1); };
+
+  const switchEditMode = (m) => {
+    if (m === editMode) return;
+    // Z editoru do HTML: vzít, co je v editoru. Z HTML do editoru: překreslit.
+    if (editMode === 'visual' && visualEditorRef.current) setEmailBody(visualEditorRef.current.innerHTML);
+    setEditMode(m);
+    setEditorNonce(n => n + 1);
   };
 
   const selectTemplate = (id) => {
@@ -2681,7 +2808,7 @@ export default function Hotels({ navigate, colors, navParams }) {
     const tpl = templates.find(t => t.id === id);
     if (!tpl) return;
     setTemplateId(id);
-    setEmailBody(tpl.body || DEFAULT_TEMPLATE);
+    loadIntoEditor(legacyBody(tpl.body) || DEFAULT_TEMPLATE);
   };
 
   const saveTemplate = async () => {
@@ -2692,10 +2819,60 @@ export default function Hotels({ navigate, colors, navParams }) {
     try {
       const body = currentTemplateHtml();
       await updateDoc(doc(db, 'emailTemplates', tpl.id), { body, updatedAt: serverTimestamp() });
-      setEmailBody(body);
       await fetchTemplates(tpl.id);
     } catch (e) { alert('Šablonu se nepodařilo uložit: ' + e.message); }
     setTemplateBusy(false);
+  };
+
+  // ↩ Vrátí do editoru původní čistou podobu zabudované šablony (neukládá).
+  const restoreBuiltin = () => {
+    const b = BUILTIN_TEMPLATES.find(x => x.id === templateId);
+    if (!b) return;
+    if (!window.confirm('Nahrát do editoru původní podobu této šablony?\n\nUloží se, až kliknete na „💾 Uložit do šablony".')) return;
+    loadIntoEditor(b.body);
+  };
+  // ↶ Vrátí do editoru text šablony před automatickou opravou (neukládá).
+  const restoreBeforeFix = () => {
+    const tpl = templates.find(t => t.id === templateId);
+    if (!tpl?.bodyBeforeFix) return;
+    if (!window.confirm('Nahrát do editoru text této šablony z doby před automatickou opravou?\n\nUloží se, až kliknete na „💾 Uložit do šablony".')) return;
+    loadIntoEditor(legacyBody(tpl.bodyBeforeFix));
+  };
+
+  // ── Tlačítka editoru ──
+  // Poslední označení v editoru. Kliknutím na roletku v panelu se editor
+  // "odfokusuje" a Safari by označený text zapomněl — proto se pamatuje zvlášť.
+  const savedRangeRef = React.useRef(null);
+  const saveEditorRange = () => {
+    const ed = visualEditorRef.current, sel = window.getSelection();
+    if (ed && sel && sel.rangeCount && ed.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+    }
+  };
+  const execCmd = (cmd, val = null) => {
+    const ed = visualEditorRef.current;
+    if (!ed) return;
+    ed.focus();
+    const r = savedRangeRef.current, sel = window.getSelection();
+    if (r && sel && ed.contains(r.commonAncestorContainer)) { sel.removeAllRanges(); sel.addRange(r); }
+    try { document.execCommand('styleWithCSS', false, true); } catch (e) { /* starší prohlížeče */ }
+    document.execCommand(cmd, false, val);
+    saveEditorRange();
+  };
+  const insertLink = () => {
+    const url = window.prompt('Adresa odkazu (např. https://… nebo mailto:…):', 'https://');
+    if (!url || url === 'https://') return;
+    execCmd('createLink', url.trim());
+  };
+  const onEditorPaste = (e) => {
+    // Vložený text se očistí, aby nepřinesl cizí formátování (Word, web…).
+    e.preventDefault();
+    const html = e.clipboardData.getData('text/html');
+    const text = e.clipboardData.getData('text/plain');
+    const clean = html
+      ? sanitizeEmailHtml(html)
+      : String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>');
+    document.execCommand('insertHTML', false, clean);
   };
 
   const saveTemplateAsNew = async () => {
@@ -2706,7 +2883,7 @@ export default function Hotels({ navigate, colors, navParams }) {
       const maxOrder = templates.reduce((m, t) => Math.max(m, t.order || 0), 0);
       const ref = await addDoc(collection(db, 'emailTemplates'), {
         name: name.trim(), order: maxOrder + 1, subjectSuffix: '',
-        body: currentTemplateHtml(), builtin: false, createdAt: serverTimestamp(),
+        body: currentTemplateHtml(), builtin: false, fixVersion: TEMPLATE_FIX_VERSION, createdAt: serverTimestamp(),
       });
       await fetchTemplates(ref.id);
     } catch (e) { alert('Šablonu se nepodařilo založit: ' + e.message); }
@@ -2755,7 +2932,7 @@ export default function Hotels({ navigate, colors, navParams }) {
     // Poslední pojistka: kdyby se značka {{signature}} z textu ztratila, email
     // by odešel bez podpisu. Radši se zeptáme, než se rozešle na desítky hotelů.
     const sigHtml = SIGNATURES.find(s => s.id === signatureId)?.html || '';
-    if (sigHtml && !buildBody().includes(sigHtml)) {
+    if (sigHtml && !currentTemplateHtml().includes('{{signature}}')) {
       if (!window.confirm('V textu emailu není podpis — značka {{signature}} chybí.\n\nOdeslat i tak, bez podpisu?')) return;
     }
     setSending(true);
@@ -2849,7 +3026,7 @@ export default function Hotels({ navigate, colors, navParams }) {
   // Kontrola, jestli je v textu ještě značka pro podpis. Uživatel ji může
   // omylem smazat při úpravách — pak by email odešel bez podpisu.
   const currentBodyText = editMode === 'visual' && visualEditorRef.current
-    ? visualEditorRef.current.value
+    ? visualEditorRef.current.innerHTML
     : emailBody;
   const signatureMarkerPresent = currentBodyText.includes('{{signature}}');
 
@@ -3184,6 +3361,26 @@ export default function Hotels({ navigate, colors, navParams }) {
                   <input type={type} value={val} onChange={e => setter(e.target.value)} style={inp()} />
                 </div>
               ))}
+              <div style={{ marginBottom: 6 }}>
+                <label style={{ fontSize: 11, color: C.muted, display: 'block', marginBottom: 3 }}>Pokoje</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <label style={{ flex: 1, fontSize: 11, color: C.muted }}>TWIN/DBL
+                    <select value={roomsDbl} onChange={e => setRoomsDbl(e.target.value)} disabled={!!roomsCustom.trim()} style={inp()}>
+                      {Array.from({ length: 41 }, (_, i) => <option key={i} value={String(i)}>{i}</option>)}
+                    </select>
+                  </label>
+                  <label style={{ flex: 1, fontSize: 11, color: C.muted }}>SNGL
+                    <select value={roomsSgl} onChange={e => setRoomsSgl(e.target.value)} disabled={!!roomsCustom.trim()} style={inp()}>
+                      {Array.from({ length: 21 }, (_, i) => <option key={i} value={String(i)}>{i}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <input value={roomsCustom} onChange={e => setRoomsCustom(e.target.value)} placeholder="nebo vlastní text, např. 20 rooms (18 twin + 2 sngl)" style={{ ...inp(), marginTop: 6 }} />
+                <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>
+                  Do emailu: <strong style={{ color: C.primary }}>{roomsText(roomsDbl, roomsSgl, roomsCustom)}</strong>
+                  {roomsCustom.trim() && <> · <button onClick={() => setRoomsCustom('')} style={{ fontSize: 11, background: 'none', border: 'none', color: C.primary, cursor: 'pointer', padding: 0, textDecoration: 'underline' }}>zpět na roletky</button></>}
+                </div>
+              </div>
             </div>
             <div style={{ ...cardS, marginTop: 12 }}>
               <h3 style={{ margin: '0 0 10px', fontSize: 15, color: C.primary, fontWeight: 600 }}>Hotely ({selected.length} vybráno)</h3>
@@ -3278,11 +3475,11 @@ export default function Hotels({ navigate, colors, navParams }) {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                 <label style={{ fontSize: 11, color: C.muted }}>Text emailu</label>
                 <div style={{ display: 'flex', gap: 4 }}>
-                  <button onClick={() => setEditMode('visual')}
+                  <button onClick={() => switchEditMode('visual')}
                     style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, border: `1px solid ${C.border}`, background: editMode === 'visual' ? C.primary : 'transparent', color: editMode === 'visual' ? '#fff' : C.muted, cursor: 'pointer' }}>
                     ✏️ Upravit
                   </button>
-                  <button onClick={() => setEditMode('code')}
+                  <button onClick={() => switchEditMode('code')}
                     style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, border: `1px solid ${C.border}`, background: editMode === 'code' ? C.primary : 'transparent', color: editMode === 'code' ? '#fff' : C.muted, cursor: 'pointer' }}>
                     &lt;/&gt; HTML
                   </button>
@@ -3292,16 +3489,84 @@ export default function Hotels({ navigate, colors, navParams }) {
                   stejnou hlavičkou, takže podle prvních 50 znaků by se pole
                   při přepnutí šablony nepřekreslilo. */}
               {editMode === 'visual' ? (
-                <textarea
-                  ref={visualEditorRef}
-                  key={`${templateId}|${emailBody.length}|${emailBody.slice(0, 50)}`}
-                  defaultValue={htmlToPlain(emailBody)}
-                  rows={30}
-                  style={{ ...inp(), resize: 'vertical', lineHeight: 1.8, fontFamily: 'Georgia, serif' }}
-                  placeholder="Napiš nebo uprav text emailu..."
-                />
+                <div>
+                  <style>{EMAIL_EDITOR_CSS}</style>
+                  {/* Panel nástrojů. onMouseDown + preventDefault: kliknutím na
+                      tlačítko se nesmí ztratit označený text v editoru. */}
+                  {(() => {
+                    const tbBtn = { fontSize: 13, minWidth: 30, height: 28, padding: '0 7px', border: `1px solid ${C.border}`, borderRadius: 4, background: '#fff', cursor: 'pointer', color: '#222' };
+                    const tbSel = { fontSize: 12, height: 28, border: `1px solid ${C.border}`, borderRadius: 4, background: '#fff', padding: '0 4px' };
+                    const B = (title, label, fn, extra = {}) => (
+                      <button type="button" title={title} onMouseDown={e => { e.preventDefault(); fn(); }} style={{ ...tbBtn, ...extra }}>{label}</button>
+                    );
+                    const sep = <span style={{ width: 1, background: C.border, margin: '0 3px' }} />;
+                    return (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6, background: C.bg, border: `1px solid ${C.border}`, borderBottom: 'none', borderRadius: '6px 6px 0 0' }}>
+                        {B('Zpět', '↶', () => execCmd('undo'))}
+                        {B('Znovu', '↷', () => execCmd('redo'))}
+                        {sep}
+                        {B('Tučně', 'B', () => execCmd('bold'), { fontWeight: 700 })}
+                        {B('Kurzíva', 'I', () => execCmd('italic'), { fontStyle: 'italic' })}
+                        {B('Podtržení', 'U', () => execCmd('underline'), { textDecoration: 'underline' })}
+                        {B('Přeškrtnutí', 'S', () => execCmd('strikeThrough'), { textDecoration: 'line-through' })}
+                        {sep}
+                        {B('Žluté zvýraznění (jako nadpisy GROUP DETAILS)', '🖍', () => execCmd('hiliteColor', '#FFD700'), { background: '#FFD700' })}
+                        {B('Zrušit zvýraznění', '🖍✕', () => execCmd('hiliteColor', 'transparent'))}
+                        <select title="Barva písma" value="" onChange={e => { if (e.target.value) execCmd('foreColor', e.target.value); }} style={tbSel}>
+                          <option value="">Barva ▾</option>
+                          <option value="#222222">Černá</option>
+                          <option value="#c62828">Červená</option>
+                          <option value="#1565c0">Modrá</option>
+                          <option value="#2e7d32">Zelená</option>
+                          <option value="#e65100">Oranžová</option>
+                        </select>
+                        <select title="Velikost písma" value="" onChange={e => { if (e.target.value) execCmd('fontSize', e.target.value); }} style={tbSel}>
+                          <option value="">Velikost ▾</option>
+                          <option value="2">Malé</option>
+                          <option value="3">Normální</option>
+                          <option value="4">Větší</option>
+                          <option value="5">Velké</option>
+                        </select>
+                        {sep}
+                        {B('Odrážky', '• ≡', () => execCmd('insertUnorderedList'))}
+                        {B('Číslovaný seznam', '1. ≡', () => execCmd('insertOrderedList'))}
+                        {B('Odsadit / vnořená odrážka', '→', () => execCmd('indent'))}
+                        {B('Zrušit odsazení', '←', () => execCmd('outdent'))}
+                        {sep}
+                        {B('Zarovnat vlevo', '⫷', () => execCmd('justifyLeft'))}
+                        {B('Na střed', '≡', () => execCmd('justifyCenter'))}
+                        {B('Vodorovná čára', '―', () => execCmd('insertHorizontalRule'))}
+                        {B('Odkaz', '🔗', insertLink)}
+                        {B('Zrušit odkaz', '⛓✕', () => execCmd('unlink'))}
+                        {B('Vymazat formátování označeného textu', '🧹', () => execCmd('removeFormat'))}
+                        {sep}
+                        <select title="Vložit údaj, který se doplní při odeslání" value="" onChange={e => { if (e.target.value) execCmd('insertText', e.target.value); }} style={tbSel}>
+                          <option value="">＋ Vložit údaj ▾</option>
+                          {EMAIL_MARKERS.map(([m, l]) => <option key={m} value={m}>{l}</option>)}
+                        </select>
+                      </div>
+                    );
+                  })()}
+                  <div
+                    ref={visualEditorRef}
+                    className="email-edit"
+                    key={`${templateId}|${editorNonce}`}
+                    contentEditable
+                    suppressContentEditableWarning
+                    onFocus={() => { try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* nic */ } }}
+                    onPaste={onEditorPaste}
+                    onKeyUp={saveEditorRange}
+                    onMouseUp={saveEditorRange}
+                    onBlur={() => { saveEditorRange(); setPreviewTick(t => t + 1); }}
+                    dangerouslySetInnerHTML={{ __html: legacyBody(emailBody) }}
+                    style={{ minHeight: 420, maxHeight: 700, overflowY: 'auto', resize: 'vertical', padding: '10px 14px', border: `1px solid ${C.border}`, borderRadius: '0 0 6px 6px', background: '#fff', fontFamily: 'Arial, sans-serif', fontSize: 14, color: '#222', lineHeight: 1.45, outline: 'none' }}
+                  />
+                  <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>
+                    Značky ve složených závorkách, např. <code>{'{{groupName}}'}</code> nebo <code>{'{{rooms}}'}</code>, se při odeslání nahradí údaji. Nemažte je.
+                  </div>
+                </div>
               ) : (
-                <textarea value={emailBody} onChange={e => setEmailBody(e.target.value)} rows={16} style={{ ...inp(), resize: 'vertical', lineHeight: 1.6, fontFamily: 'monospace', fontSize: 11 }} />
+                <textarea key={`code|${editorNonce}`} value={emailBody} onChange={e => setEmailBody(e.target.value)} rows={16} style={{ ...inp(), resize: 'vertical', lineHeight: 1.6, fontFamily: 'monospace', fontSize: 11 }} />
               )}
               {templates.length > 0 && (
                 <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -3317,15 +3582,29 @@ export default function Hotels({ navigate, colors, navParams }) {
                     style={{ fontSize: 11, color: '#b00020', background: 'none', border: `1px solid ${C.border}`, borderRadius: 4, padding: '4px 10px', cursor: (templateBusy || templates.length <= 1) ? 'default' : 'pointer', opacity: (templateBusy || templates.length <= 1) ? 0.4 : 1 }}>
                     🗑 Smazat šablonu
                   </button>
+                  {BUILTIN_TEMPLATES.some(b => b.id === templateId) && (
+                    <button onClick={restoreBuiltin} disabled={templateBusy}
+                      style={{ fontSize: 11, color: C.primary, background: 'none', border: `1px solid ${C.border}`, borderRadius: 4, padding: '4px 10px', cursor: 'pointer' }}>
+                      ↩ Obnovit původní šablonu
+                    </button>
+                  )}
+                  {templates.find(t => t.id === templateId)?.bodyBeforeFix && (
+                    <button onClick={restoreBeforeFix} disabled={templateBusy}
+                      style={{ fontSize: 11, color: C.muted, background: 'none', border: `1px solid ${C.border}`, borderRadius: 4, padding: '4px 10px', cursor: 'pointer' }}>
+                      ↶ Verze před opravou
+                    </button>
+                  )}
                   <span style={{ fontSize: 11, color: C.muted }}>
                     Úpravy bez uložení platí jen pro tento email.
                   </span>
                 </div>
               )}
             </div>
-            <details style={{ marginBottom: 12 }}>
+            <details style={{ marginBottom: 12 }} onToggle={() => setPreviewTick(t => t + 1)}>
               <summary style={{ fontSize: 12, color: C.primary, cursor: 'pointer' }}>Náhled s doplněnými údaji</summary>
-              <pre style={{ fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', background: C.bg, padding: 12, borderRadius: 6, marginTop: 6 }}>{buildBody()}</pre>
+              {/* Skutečný vzhled emailu s doplněnými údaji (ne kód). */}
+              <div className="email-edit" style={{ background: '#fff', border: `1px solid ${C.border}`, padding: 14, borderRadius: 6, marginTop: 6 }}
+                dangerouslySetInnerHTML={{ __html: buildBody() }} />
             </details>
             {selected.length > 0 && (
               <div style={{ background: C.bg, borderRadius: 6, padding: '10px 14px', marginBottom: 12, fontSize: 13 }}>
