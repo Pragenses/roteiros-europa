@@ -12,8 +12,14 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // TLD deliberately restricted to lowercase letters only: when hotel entries are pasted with
 // no separator at all between them (e.g. "...info@hotel.hrHotel Next Name – info@..."), an
 // unbounded TLD would swallow the start of the next hotel's name. Real TLDs are lowercase.
-const GLOBAL_EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,10}/g;
-const SAME_LINE_SEP_TRIM_RE = /[:–—-]\s*$/;
+// Koncovka smí být i VELKÝMI písmeny (INFO@HOTEL.MK), ale jen celá velkými
+// a nesmí za ní hned následovat malé písmeno (jinak by spolkla začátek dalšího názvu).
+const GLOBAL_EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.(?:[a-z]{2,10}|[A-Z]{2,10}(?![a-z]))/g;
+const SAME_LINE_SEP_TRIM_RE = /[\s:–—\-,;\/|&]+$/;
+const LEAD_SEP_RE = /^[\s:–—\-,;\/|&]+/;
+// Mezi dvěma adresami na jednom řádku může být jen oddělovač ("a@x.mk, b@x.mk",
+// "a@x.mk / b@x.mk", "a@x.mk nebo b@x.mk") — to není název hotelu.
+const ONLY_SEP_RE = /^(?:[\s:–—\-,;\/|&+]|\b(?:a|and|or|nebo|e|ou|y|und|i)\b)*$/i;
 
 // City names are typed by hand into hotel/bus records, so they arrive in every casing
 // (LJUBLJANA, ljubljana, LjuBljana). This normalises ONLY what goes into the e-mail
@@ -36,7 +42,13 @@ function formatCity(raw) {
   }).join('');
 }
 
-function parseSimple(text) {
+function parseSimple(text, givenCity = '') {
+  // Vrací { rows, unrecognized, noEmail }.
+  //   rows         = rozpoznané adresy (každá má název hotelu)
+  //   unrecognized = řádky se zavináčem, ze kterých se adresa přečíst nedala
+  //   noEmail      = řádky bez adresy, které nebyly použity jako název (jen pro kontrolu)
+  // Nic se tedy neztratí potichu.
+  //
   // If the pasted text has no line breaks between hotel entries at all, force a break
   // right after every recognizable email address so each entry lands on its own line.
   const emailMatches = [...text.matchAll(GLOBAL_EMAIL_RE)];
@@ -57,39 +69,60 @@ function parseSimple(text) {
     l.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim()
   ).filter(Boolean);
   const results = [];
+  const unrecognized = [];
+  const noEmail = [];
+  const givenKey = String(givenCity || '').trim().toLowerCase();
+  // Město zadané v poli nahoře má přednost — první řádek textu se pak NEBERE
+  // jako město (dřív se tím ztrácel název prvního hotelu).
   let city = '';
   let pendingName = '';
+  let lastName = '';          // název hotelu poslední adresy — pro další adresy téhož hotelu
   let foundFirstEmail = false;
+  const usePending = () => { const n = pendingName; pendingName = ''; return n; };
+  const dropPending = () => { if (pendingName) noEmail.push(pendingName); pendingName = ''; };
   for (const line of lines) {
     const lineEmails = line.match(GLOBAL_EMAIL_RE);
     if (lineEmails && lineEmails.length === 1) {
       const email = lineEmails[0];
       const namePart = line.slice(0, line.indexOf(email))
         .replace(SAME_LINE_SEP_TRIM_RE, '')
+        .replace(LEAD_SEP_RE, '')
         .trim()
-        .replace(/^[*•-]\s*/, '');
-      if (namePart) {
-        foundFirstEmail = true;
-        results.push({ city, name: namePart, email: email.toLowerCase() });
-        pendingName = '';
-        continue;
-      }
+        .replace(/^[*•-]\s*/, '')
+        .trim();
+      let name;
+      if (namePart && !ONLY_SEP_RE.test(namePart)) { dropPending(); name = namePart; }
+      else name = usePending() || lastName;   // další adresa téhož hotelu
+      foundFirstEmail = true;
+      results.push({ city, name, email: email.toLowerCase() });
+      lastName = name;
+      continue;
     }
     if (EMAIL_RE.test(line)) {
       foundFirstEmail = true;
-      results.push({ city, name: pendingName, email: line.toLowerCase() });
-      pendingName = '';
+      const name = usePending() || lastName;
+      results.push({ city, name, email: line.toLowerCase() });
+      lastName = name;
     } else if (/^HOTELY\s+|^HOTELS\s+|^HOTEIS\s+/i.test(line)) {
+      dropPending();
       city = line.replace(/^HOTELY\s+/i,'').replace(/^HOTELS\s+/i,'').replace(/^HOTEIS\s+/i,'').trim();
-      pendingName = '';
-    } else if (!foundFirstEmail && !city) {
+      lastName = '';
+    } else if (line.includes('@')) {
+      // Řádek se zavináčem, ze kterého se adresa nedala přečíst — ukáže se uživateli.
+      unrecognized.push(line);
+    } else if (givenKey && line.toLowerCase() === givenKey) {
+      // řádek je jen název města zadaného nahoře → přeskočit
+    } else if (!givenKey && !foundFirstEmail && !city) {
       city = line;
       pendingName = '';
     } else {
+      dropPending();
       pendingName = line;
+      lastName = '';
     }
   }
-  return results.filter(r => r.email);
+  dropPending();
+  return { rows: results.filter(r => r.email), unrecognized, noEmail };
 }
 
 const fmt = (ts) => {
@@ -672,6 +705,7 @@ export default function Hotels({ navigate, colors, navParams }) {
   const [parsed, setParsed]           = useState([]);
   const [importing, setImporting]     = useState(false);
   const [importDone, setImportDone]   = useState(null);
+  const [parseWarn, setParseWarn]     = useState(null);   // nerozpoznané řádky z posledního Rozpoznat
   const visualEditorRef = React.useRef(null);
 
   const [selected, setSelected]       = useState([]);
@@ -2511,37 +2545,66 @@ export default function Hotels({ navigate, colors, navParams }) {
     setCardBusy('');
   };
 
+  // Klíče pro hledání duplicit při importu.
+  const impEmail = (e) => String(e || '').trim().toLowerCase();
+  const impName  = (n) => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
   const handleParse = () => {
+    setImportDone(null);
     const city = importCity.trim().toUpperCase();
-    const raw = parseSimple(importText);
-    setParsed(raw.map(h => ({ ...h, city: city || h.city || '?' })));
+    const { rows, unrecognized, noEmail } = parseSimple(importText, importCity);
+    // U každého řádku zjistíme, jestli nejde o duplicitu, a navrhneme zaškrtnutí.
+    // Odškrtnutý je předem JEN úplně stejný řádek (stejná adresa + hotel + město).
+    // Všechno ostatní je zaškrtnuté — radši dva e-maily než ztracený hotel.
+    const seen = [];   // řádky už prošlé v tomto vloženém textu
+    const out = rows.map((h, i) => {
+      const r = { ...h, city: city || h.city || '?', idx: i };
+      const e = impEmail(r.email), c = normCity(r.city), n = impName(r.name);
+      const sameDb    = hotels.filter(x => impEmail(x.email) === e && normCity(x.city) === c);
+      const samePaste = seen.filter(x => impEmail(x.email) === e && normCity(x.city) === c);
+      const otherCity = [...new Set(hotels.filter(x => impEmail(x.email) === e && normCity(x.city) !== c).map(x => x.city))];
+      let note = '', check = true, kind = 'new';
+      if (sameDb.some(x => impName(x.name) === n)) {
+        check = false; kind = 'exact'; note = 'Už je v databázi — stejný hotel, adresa i město';
+      } else if (samePaste.some(x => impName(x.name) === n)) {
+        check = false; kind = 'exact'; note = 'V textu je dvakrát — stejný hotel i adresa';
+      } else if (sameDb.length || samePaste.length) {
+        kind = 'dup';
+        const names = [...new Set([...sameDb, ...samePaste].map(x => x.name || '(bez názvu)'))];
+        note = 'Stejná adresa v tomto městě i u: ' + names.join(', ');
+      } else if (otherCity.length) {
+        kind = 'other';
+        note = 'Adresa je i v jiném seznamu: ' + otherCity.join(', ');
+      }
+      seen.push(r);
+      return { ...r, check, kind, note };
+    });
+    setParsed(out);
+    setParseWarn({ unrecognized, noEmail });
   };
+
+  const toggleParsed = (idx) => setParsed(p => p.map(r => r.idx === idx ? { ...r, check: !r.check } : r));
+  const setAllParsed = (v) => setParsed(p => p.map(r => ({ ...r, check: v })));
 
   const handleImport = async () => {
     setImporting(true);
-    // Přeskočí se jen adresa, která už je ve STEJNÉM městě (seznamu).
-    // Stejná adresa v jiném městě se přidá — např. centrální rezervace
-    // řetězce pro hotely ve více městech.
-    const key = (email, city) => `${String(email || '').trim().toLowerCase()}|${normCity(city)}`;
-    const existing = new Set(hotels.map(h => key(h.email, h.city)));
-    const elsewhere = new Set(hotels.map(h => String(h.email || '').trim().toLowerCase()));
-    let added = 0, skipped = 0, otherList = 0;
+    // Přidá se přesně to, co je zaškrtnuté. Nic dalšího se nepřeskakuje.
+    let added = 0;
+    const notAdded = parsed.filter(h => !h.check);
+    const failed = [];
     try {
       for (const h of parsed) {
-        const k = key(h.email, h.city);
-        if (existing.has(k)) { skipped++; continue; }
-        const email = String(h.email).trim().toLowerCase();
-        await addDoc(collection(db, 'hotels'), { city: h.city, name: h.name, email });
-        existing.add(k);   // stejná adresa dvakrát v jednom vloženém textu → jen jednou
-        if (elsewhere.has(email)) otherList++;
+        if (!h.check) continue;
+        await addDoc(collection(db, 'hotels'), { city: h.city, name: h.name, email: impEmail(h.email) });
         added++;
       }
     } catch (e) {
       alert('Import se zastavil: ' + e.message + `\n\nDo té doby přidáno: ${added}`);
+      failed.push(...parsed.filter(h => h.check).slice(added));
     }
-    setImportDone({ added, skipped, otherList });
+    setImportDone({ added, notAdded, failed, warn: parseWarn });
     setImporting(false);
-    setImportText(''); setParsed([]);
+    setImportText(''); setParsed([]); setParseWarn(null);
     fetchHotels();
   };
 
@@ -2890,31 +2953,80 @@ export default function Hotels({ navigate, colors, navParams }) {
           </div>
 
           <div>
-            {parsed.length > 0 && (
+            {(() => {
+              // Seznam řádků, které se nepodařilo přečíst — ukazuje se před i po importu.
+              const W = importDone ? importDone.warn : parseWarn;
+              if (!W || (!W.unrecognized.length && !W.noEmail.length)) return null;
+              return (
+                <div style={{ ...cardS, marginBottom: 12, background: '#fff8e1', fontSize: 12 }}>
+                  {W.unrecognized.length > 0 && (<>
+                    <strong style={{ color: '#b45309' }}>⚠ Řádky se zavináčem, ze kterých se nedala přečíst adresa ({W.unrecognized.length}) — tyto se NEPŘIDAJÍ, opravte je v textu:</strong>
+                    <ul style={{ margin: '4px 0 10px', paddingLeft: 18 }}>{W.unrecognized.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                  </>)}
+                  {W.noEmail.length > 0 && (<>
+                    <strong style={{ color: C.muted }}>Řádky bez e-mailu ({W.noEmail.length}) — jen pro kontrolu, jestli tu není hotel bez adresy:</strong>
+                    <ul style={{ margin: '4px 0 0', paddingLeft: 18, color: C.muted }}>{W.noEmail.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                  </>)}
+                </div>
+              );
+            })()}
+            {parsed.length > 0 && (() => {
+              const nCheck = parsed.filter(r => r.check).length;
+              const nDup = parsed.filter(r => r.kind !== 'new').length;
+              const rowBg = (r) => r.kind === 'exact' ? '#fdecea' : r.kind === 'dup' ? '#fff3e0' : r.kind === 'other' ? '#e3f2fd' : 'transparent';
+              return (
               <div style={cardS}>
-                <h3 style={{ margin: '0 0 10px', fontSize: 15, color: C.primary, fontWeight: 600 }}>Rozpoznáno: {parsed.length} hotelů</h3>
-                <div style={{ maxHeight: 300, overflowY: 'auto', border: `1px solid ${C.border}`, borderRadius: 6, marginBottom: 12 }}>
+                <h3 style={{ margin: '0 0 6px', fontSize: 15, color: C.primary, fontWeight: 600 }}>Rozpoznáno: {parsed.length} adres · k přidání zaškrtnuto: {nCheck}</h3>
+                {nDup > 0 && (
+                  <p style={{ margin: '0 0 8px', fontSize: 12, color: C.muted, lineHeight: 1.6 }}>
+                    <span style={{ background: '#fdecea', padding: '0 4px' }}>červeně</span> úplně stejný řádek (předem odškrtnuto) ·{' '}
+                    <span style={{ background: '#fff3e0', padding: '0 4px' }}>oranžově</span> stejná adresa u jiného hotelu ·{' '}
+                    <span style={{ background: '#e3f2fd', padding: '0 4px' }}>modře</span> adresa je i v jiném městě
+                  </p>
+                )}
+                <div style={{ marginBottom: 6, fontSize: 12 }}>
+                  <button onClick={() => setAllParsed(true)} style={{ ...btn(C.muted), padding: '3px 10px', fontSize: 12, marginRight: 6 }}>Zaškrtnout vše</button>
+                  <button onClick={() => setAllParsed(false)} style={{ ...btn(C.muted), padding: '3px 10px', fontSize: 12 }}>Odškrtnout vše</button>
+                </div>
+                <div style={{ maxHeight: 420, overflowY: 'auto', border: `1px solid ${C.border}`, borderRadius: 6, marginBottom: 12 }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                    <thead><tr style={{ background: C.bg }}>{['Město','Název','Email'].map(h=><th key={h} style={thS}>{h}</th>)}</tr></thead>
+                    <thead><tr style={{ background: C.bg }}>{['Přidat','Město','Název','Email','Poznámka'].map(h=><th key={h} style={thS}>{h}</th>)}</tr></thead>
                     <tbody>
-                      {parsed.map((h,i) => (
-                        <tr key={i} style={{ borderBottom: `1px solid ${C.border}` }}>
+                      {parsed.map(h => (
+                        <tr key={h.idx} style={{ borderBottom: `1px solid ${C.border}`, background: rowBg(h), opacity: h.check ? 1 : 0.6 }}>
+                          <td style={{ ...tdS, textAlign: 'center' }}><input type="checkbox" checked={h.check} onChange={() => toggleParsed(h.idx)} /></td>
                           <td style={tdS}>{h.city||<span style={{color:'#e53'}}>?</span>}</td>
-                          <td style={tdS}>{h.name||'—'}</td>
+                          <td style={tdS}>{h.name||<span style={{color:'#e53'}}>— bez názvu</span>}</td>
                           <td style={tdS}>{h.email}</td>
+                          <td style={{ ...tdS, color: C.muted }}>{h.note}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-                <button onClick={handleImport} disabled={importing} style={btn(C.success)}>
-                  {importing ? 'Importuji…' : `✓ Importovat ${parsed.length} hotelů`}
+                <button onClick={handleImport} disabled={importing || !nCheck} style={btn(C.success)}>
+                  {importing ? 'Importuji…' : `✓ Importovat ${nCheck} zaškrtnutých`}
                 </button>
               </div>
-            )}
+              );
+            })()}
             {importDone && (
               <div style={{ ...cardS, marginTop: 12, background: '#e8f5e9' }}>
-                <p style={{ margin: 0, color: C.success }}>✓ Přidáno: <strong>{importDone.added}</strong>{importDone.otherList ? <> (z toho už v jiném seznamu: <strong>{importDone.otherList}</strong>)</> : null} · Přeskočeno (už je v tomto seznamu): <strong>{importDone.skipped}</strong></p>
+                <p style={{ margin: 0, color: C.success }}>✓ Přidáno: <strong>{importDone.added}</strong> · Nepřidáno (odškrtnuto): <strong>{importDone.notAdded.length}</strong>{importDone.failed.length ? <> · <span style={{ color: '#c62828' }}>Nepodařilo se uložit: <strong>{importDone.failed.length}</strong></span></> : null}</p>
+                {[['Nepřidáno (odškrtnuto)', importDone.notAdded], ['Nepodařilo se uložit — zkuste znovu', importDone.failed]].map(([label, list]) => list.length > 0 && (
+                  <div key={label} style={{ marginTop: 10 }}>
+                    <strong style={{ fontSize: 12 }}>{label}:</strong>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, marginTop: 4 }}>
+                      <tbody>
+                        {list.map(h => (
+                          <tr key={h.idx} style={{ borderBottom: `1px solid ${C.border}` }}>
+                            <td style={tdS}>{h.name || '—'}</td><td style={tdS}>{h.email}</td><td style={{ ...tdS, color: C.muted }}>{h.note}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
                 <button onClick={() => { setImportDone(null); setTab('db'); }} style={{ marginTop: 10, ...btn(C.primary) }}>→ Databáze</button>
               </div>
             )}
