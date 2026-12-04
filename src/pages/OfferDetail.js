@@ -17,6 +17,7 @@ import DepositRows from '../components/DepositRows';
 import { BOOKING_STATUS, displayStatus, statusFields, statusMeta, fmtStatusAt, STATUS_FIELDS } from '../lib/bookingStatus';
 import { addDepositRow } from '../lib/depositStore';
 import { dragHasFiles, filesFromDrop, filesFromPaste } from '../lib/dropFiles';
+import { SendMailModal, ManualLogModal, ItemSendStatus, RoomingChip, RoomingListPanel } from '../components/SupplierMail';
 
 // Kdo se neozval 90 s (tep chodí každých 25 s), už v nabídce není.
 const PRESENCE_TIMEOUT_MS = 90 * 1000;
@@ -1442,6 +1443,7 @@ const HotelSummaryRow = ({ it, colors, offer }) => {
             fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 10,
             background: st.bg, color: st.color, border: `1px solid ${st.border}`,
           }}>{st.label}</span>
+          {offer && <RoomingChip offer={offer} item={it} />}
           <JumpToCard itemId={it.id} colors={colors} />
         </span>
       </div>
@@ -1534,7 +1536,7 @@ const HotelSummaryRow = ({ it, colors, offer }) => {
   );
 };
 
-const HotelSummary = ({ items, colors, offer }) => {
+const HotelSummary = ({ items, colors, offer, roomingPanel }) => {
   // Zaškrtnuté hotelové karty, ve stejném pořadí jako dole v nabídce.
   const all = (items || []).filter(it => it.subType === 'hotel');
   const hotels = all.filter(it => it.enabled !== false);
@@ -1607,6 +1609,7 @@ const HotelSummary = ({ items, colors, offer }) => {
           </div>
         );
       })}
+      {roomingPanel}
     </div>
   );
 };
@@ -2262,13 +2265,10 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
     setNoteOpenIds(prev => { const s = new Set(prev); visible ? s.delete(id) : s.add(id); return s; });
     setNoteHiddenIds(prev => { const s = new Set(prev); visible ? s.add(id) : s.delete(id); return s; });
   };
-  const [resendModalItem, setResendModalItem] = React.useState(null);
-  const [resendSending, setResendSending] = React.useState(false);
-  const [resendError, setResendError] = React.useState('');
-  const [resendBodyText, setResendBodyText] = React.useState('');
-  const [resendCheckedEmails, setResendCheckedEmails] = React.useState([]);
-  const [resendExtraEmail, setResendExtraEmail] = React.useState('');
-  const [resendMode, setResendMode] = React.useState('forward'); // 'forward' | 'cancel'
+  // Okna pro e-maily dodavatelům (potvrzení / storno / rooming list) a ruční
+  // zápis odeslání — components/SupplierMail.js (4. 12. 2026).
+  const [mailModal, setMailModal] = React.useState(null);     // { itemId, kind }
+  const [manualModal, setManualModal] = React.useState(null); // { itemId, kind }
 
   React.useEffect(() => {
     if (newItemRef.current) {
@@ -2609,119 +2609,9 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
     }
   };
 
-  const fmtDateResend = (d) => { if (!d || d.length < 10) return ''; const [y,m,day] = d.split('-'); return `${day}/${m}/${y}`; };
-
-  const buildResendDefaultText = (item, mode = 'forward') => {
-    const label = item.name || item.city || 'reserva';
-    const dateStr = item.dateFrom ? `${fmtDateResend(item.dateFrom)}${item.dateTo ? ' – ' + fmtDateResend(item.dateTo) : ''}` : '';
-    const priceStr = item.costDbl || item.cost || item.price
-      ? `${item.currency || ''} ${item.costDbl || item.cost || item.price}`.trim()
-      : '';
-    let lines;
-    if (mode === 'cancel') {
-      lines = [
-        'Dear Sir or Madam,',
-        '',
-        'We regret to inform you that we need to cancel the following reservation:',
-        '',
-        `Reference: ${label}`,
-      ];
-      if (dateStr) lines.push(`Dates: ${dateStr}`);
-      if (priceStr) lines.push(`Price: ${priceStr}`);
-      lines.push('');
-      lines.push('Please confirm the cancellation and let us know if any cancellation fee applies according to the booking conditions.');
-      lines.push('');
-      lines.push('We apologize for any inconvenience and thank you for your understanding.');
-    } else {
-      lines = [
-        'Dear Sir or Madam,',
-        '',
-        'Please find below the details of our reservation:',
-        '',
-        `Reference: ${label}`,
-      ];
-      if (dateStr) lines.push(`Dates: ${dateStr}`);
-      if (priceStr) lines.push(`Price: ${priceStr}`);
-      lines.push('');
-      lines.push('Please find the confirmation document attached.');
-    }
-    lines.push('');
-    lines.push('Best regards,');
-    lines.push('--');
-    lines.push('Helena Dlasková, sales');
-    lines.push('TOUR PRAGENSES, PRAGENSES s.r.o.');
-    lines.push('Lipnická 688, Praha 9 - Kyje, Czech Republic');
-    lines.push('Tlf - whatsapp : +420 777 079 997');
-    lines.push('VAT: CZ284 45 961');
-    return lines.join('\n');
-  };
-
-  const openResendModal = (item, mode = 'forward') => {
-    setResendError('');
-    setResendMode(mode);
-    setResendBodyText(buildResendDefaultText(item, mode));
-    setResendCheckedEmails(item.contactEmails || (item.contactEmail ? [item.contactEmail] : []));
-    setResendExtraEmail('');
-    setResendModalItem(item);
-  };
-
-  const sendResendEmail = async () => {
-    const item = resendModalItem;
-    const recipients = [...resendCheckedEmails, ...(resendExtraEmail.trim() ? [resendExtraEmail.trim()] : [])];
-    if (!item || recipients.length === 0) return;
-    setResendSending(true);
-    setResendError('');
-    try {
-      const files = [
-        ...(item.confirmationFileUrl ? [{ url: item.confirmationFileUrl, name: item.confirmationFileName }] : []),
-        ...(item.attachments || []),
-      ];
-      const label = item.name || item.city || 'reserva';
-      // Convert the edited plain text back to simple HTML paragraphs
-      const bodyHtml = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222">' +
-        resendBodyText.split('\n').map(l => l.trim() ? `<p style="margin:2px 0">${l}</p>` : '<p style="margin:6px 0">&nbsp;</p>').join('') +
-        '</div>';
-
-      // Fetch each attachment as base64 to send along with the email
-      const attachmentsPayload = [];
-      for (const f of files) {
-        try {
-          const res = await fetch(f.url);
-          const blob = await res.blob();
-          const base64 = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result.split(',')[1]);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          attachmentsPayload.push({ filename: f.name || 'anexo', content: base64 });
-        } catch (e) {
-          console.error('Failed to fetch attachment for resend:', e);
-        }
-      }
-
-      const res = await fetch('https://tour-pragenses.com/mailer.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipients: recipients.map(email => ({ email })),
-          subject: resendMode === 'cancel' ? `Cancellation / ${label}` : `Reservation details / ${label}`,
-          body: bodyHtml,
-          from: 'reservas3',
-          attachments: attachmentsPayload,
-        }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      const failed = (data.results || []).filter(r => !r.ok);
-      if (failed.length > 0) throw new Error(`${failed.length} z ${recipients.length} emailů se nepodařilo odeslat`);
-      if (resendMode === 'cancel') updateItem(item.id, 'cancelled', true);
-      setResendModalItem(null);
-    } catch (e) {
-      setResendError(e.message || 'Falha ao enviar');
-    }
-    setResendSending(false);
-  };
+  const openResendModal = (item, mode = 'forward') => setMailModal({ itemId: item.id, kind: mode });
+  const openManualModal = (item, kind) => setManualModal({ itemId: item.id, kind: kind || '' });
+  const cancelCard = (item) => updateItem(item.id, 'cancelled', true);
 
   const removeItem = (id) => {
     // Smazání karty je nevratné — vždy se nejdřív zeptat.
@@ -2908,7 +2798,9 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
     const unsub = onSnapshot(doc(db, 'offers', offerId), snap => {
       if (!snap.exists()) return;
       const d = snap.data();
-      setLiveExtra({ depositsBy: d.depositsBy || null, rzFinal: d.rzFinal || null, rzServices: d.rzServices || null });
+      setLiveExtra({ depositsBy: d.depositsBy || null, rzFinal: d.rzFinal || null, rzServices: d.rzServices || null,
+        // Rooming list a záznamy o odeslání se zapisují po řádcích, mimo štafetu.
+        roomingLists: d.roomingLists || [], sendLog: d.sendLog || [] });
       // Stav karty změněný v Realizaci se hned převezme i do rozpracované
       // nabídky — jen pole stavu a jen když je změna novější než ta místní,
       // aby ji pozdější uložení nabídky nepřepsalo.
@@ -3353,7 +3245,8 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
 
   // Nabídka se živými zálohami a konečnými počty (viz liveExtra výše).
   const pickLive = (k) => (liveExtra[k] !== undefined ? liveExtra[k] : offer[k]);
-  const offerLive = { ...offer, id: offerId, items, depositsBy: pickLive('depositsBy'), rzFinal: pickLive('rzFinal'), rzServices: pickLive('rzServices') };
+  const offerLive = { ...offer, id: offerId, items, depositsBy: pickLive('depositsBy'), rzFinal: pickLive('rzFinal'), rzServices: pickLive('rzServices'),
+    roomingLists: pickLive('roomingLists'), sendLog: pickLive('sendLog') };
   const addDepositFor = (it) => addDepositRow(offerId, offerLive, it, 'nabídka')
     .catch(e => { console.error(e); alert('Zálohu se nepodařilo přidat: ' + (e.message || e)); });
   if (userRole === 'limited' && !(offer.allowedUsers || []).includes(userEmail)) {
@@ -3852,55 +3745,19 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
         </div>
       )}
 
-      {/* Resend/forward booking modal */}
-      {resendModalItem && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.4)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ background: '#fff', borderRadius: 12, padding: '1.5rem', width: 560, maxHeight: '85vh', overflowY: 'auto', boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
-            <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12, color: resendMode === 'cancel' ? '#dc2626' : colors.text }}>
-              {resendMode === 'cancel' ? '🚫 Zrušit službu' : '📧 Přeposlat rezervaci'}
-            </div>
-            <div style={{ fontSize: 12, color: colors.muted, marginBottom: 4 }}>Komu odeslat:</div>
-            <div style={{ marginBottom: 8 }}>
-              {(resendModalItem.contactEmails || (resendModalItem.contactEmail ? [resendModalItem.contactEmail] : [])).map((email, ei) => (
-                <label key={ei} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginBottom: 4, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={resendCheckedEmails.includes(email)}
-                    onChange={e => setResendCheckedEmails(prev => e.target.checked ? [...prev, email] : prev.filter(x => x !== email))} />
-                  {email}
-                </label>
-              ))}
-            </div>
-            <div style={{ fontSize: 12, color: colors.muted, marginBottom: 4 }}>Přidat další email (jen pro toto odeslání):</div>
-            <input type="email" value={resendExtraEmail} onChange={e => setResendExtraEmail(e.target.value)}
-              placeholder="např. jina.osoba@hotel.com"
-              style={{ width: '100%', boxSizing: 'border-box', padding: 8, border: `1px solid ${colors.border}`, borderRadius: 6, fontSize: 13, marginBottom: 12 }} />
-            <div style={{ fontSize: 12, color: colors.muted, marginBottom: 4 }}>Text emailu (uprav podle potřeby):</div>
-            <textarea value={resendBodyText} onChange={e => setResendBodyText(e.target.value)}
-              rows={16}
-              style={{ width: '100%', boxSizing: 'border-box', padding: 10, border: `1px solid ${colors.border}`, borderRadius: 8, fontSize: 13, fontFamily: 'inherit', lineHeight: 1.5, marginBottom: 12, resize: 'vertical' }} />
-            <div style={{ fontSize: 12, color: colors.muted, marginBottom: 4 }}>Přílohy:</div>
-            <div style={{ fontSize: 13, marginBottom: 16 }}>
-              {[
-                ...(resendModalItem.confirmationFileUrl ? [resendModalItem.confirmationFileName || 'potvrzení'] : []),
-                ...((resendModalItem.attachments || []).map(a => a.name)),
-              ].map((n, i) => <div key={i}>📎 {n}</div>)}
-              {!resendModalItem.confirmationFileUrl && (!resendModalItem.attachments || resendModalItem.attachments.length === 0) && (
-                <div style={{ color: colors.muted }}>Žádná příloha</div>
-              )}
-            </div>
-            {resendError && <div style={{ color: '#dc2626', fontSize: 13, marginBottom: 12 }}>⚠ {resendError}</div>}
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={sendResendEmail} disabled={resendSending || (resendCheckedEmails.length === 0 && !resendExtraEmail.trim())}
-                style={{ flex: 1, padding: '10px', background: resendSending ? colors.border : (resendMode === 'cancel' ? '#dc2626' : colors.primary), color: '#fff', border: 'none', borderRadius: 7, fontSize: 14, cursor: resendSending ? 'default' : 'pointer', fontWeight: 600 }}>
-                {resendSending ? '⏳ Odesílám…' : (resendMode === 'cancel' ? '🚫 Odeslat storno' : '✉ Odeslat')}
-              </button>
-              <button onClick={() => setResendModalItem(null)} disabled={resendSending}
-                style={{ flex: 1, padding: '10px', background: '#f7f6f3', color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 7, fontSize: 14, cursor: 'pointer' }}>
-                Zrušit
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* E-maily dodavatelům a ruční zápis odeslání */}
+      {mailModal && (() => {
+        const it = items.find(x => String(x.id) === String(mailModal.itemId));
+        if (!it) return null;
+        return <SendMailModal offer={offerLive} offerId={offerId} item={it} kind={mailModal.kind} colors={colors}
+          onClose={() => setMailModal(null)} onCancelCard={cancelCard} />;
+      })()}
+      {manualModal && (() => {
+        const it = items.find(x => String(x.id) === String(manualModal.itemId));
+        if (!it) return null;
+        return <ManualLogModal offer={offerLive} offerId={offerId} item={it} defaultKind={manualModal.kind} colors={colors}
+          canMarkCancelled onClose={() => setManualModal(null)} onCancelCard={cancelCard} />;
+      })()}
 
       {userRole === 'owner' && (
         <div style={{ background: (offer.allowedUsers || []).includes('skorkovska@gmail.com') ? '#e8f5e9' : '#f7f6f3', border: `1px solid ${colors.border}`, borderRadius: 10, padding: '10px 16px', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
@@ -4018,7 +3875,8 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
         <TaskList todos={offer.todos} onChange={handleTodos} colors={colors} items={items} />
       </div>
 
-      <HotelSummary items={items} colors={colors} offer={offerLive} />
+      <HotelSummary items={items} colors={colors} offer={offerLive}
+        roomingPanel={<RoomingListPanel offer={offerLive} offerId={offerId} items={items} colors={colors} embedded readOnly={!canEdit} />} />
 
       <div style={{ background: colors.white, border: `1px solid ${colors.border}`, borderRadius: 12, padding: '1.25rem', marginBottom: '1.25rem' }}>
         {showItineraryBox && (
@@ -4561,8 +4419,14 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
                           style={{ ...iStyle, width: 150, fontSize: 11, padding: '3px 6px' }} />
                         <button onClick={() => openFillModal(it)} title="Vyplnit kartu z e-mailu od hotelu nebo z PDF"
                           style={btn({ background: '#f0ede8', border: `1px solid ${colors.primary}`, color: colors.primary })}>📋 Vyplnit</button>
-                        <button onClick={() => openResendModal(it, 'forward')} title="Přeposlat rezervaci (datum, cena, příloha)"
+                        <button onClick={() => openResendModal(it, 'forward')} title="Odeslat potvrzení / detaily rezervace (datum, cena, příloha)"
                           style={btn({ background: '#e8f0fe', border: '1px solid #1a3a5c', color: '#1a3a5c' })}>📧</button>
+                        {!it.cancelled && (
+                          <button onClick={() => openResendModal(it, 'rooming')} title="Odeslat hotelu rooming list (nahrává se v Souhrnu hotelů)"
+                            style={btn({ background: '#ecfdf5', border: '1px solid #2d6a4f', color: '#2d6a4f' })}>🛏 Rooming list</button>
+                        )}
+                        <button onClick={() => openManualModal(it, '')} title="Zapsat, že bylo odesláno mimo aplikaci (potvrzení, storno nebo rooming list)"
+                          style={btn({ background: '#fff', border: `1px solid ${colors.border}`, color: colors.text })}>✏️ Zapsat ručně</button>
                         {!it.cancelled && (
                           <button onClick={() => openResendModal(it, 'cancel')} title="Zrušit tuto službu (odešle storno email dodavateli)"
                             style={btn({ background: '#fee2e2', border: '1px solid #dc2626', color: '#dc2626' })}>🚫</button>
@@ -4572,6 +4436,7 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
                             style={btn({ background: '#dc2626', border: '1px solid #dc2626', color: '#fff', fontSize: 11, fontWeight: 600 })}>ZRUŠENO ✕</button>
                         )}
                       </div>
+                      <ItemSendStatus offer={offerLive} item={it} colors={colors} />
 
                       {/* ŘÁDEK 5 – zápisy k hotelu, uvnitř karty */}
                       {notesVisible && (
@@ -4740,8 +4605,10 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
                           }
                         }}
                         style={{ ...iStyle, width: 150, fontSize: 11, padding: '3px 6px' }} />
-                      <button onClick={() => openResendModal(it, 'forward')} title="Přeposlat rezervaci (datum, cena, příloha)"
+                      <button onClick={() => openResendModal(it, 'forward')} title="Odeslat potvrzení / detaily rezervace (datum, cena, příloha)"
                         style={btn({ background: '#e8f0fe', border: '1px solid #1a3a5c', color: '#1a3a5c' })}>📧</button>
+                      <button onClick={() => openManualModal(it, '')} title="Zapsat, že bylo odesláno mimo aplikaci (potvrzení nebo storno)"
+                        style={btn({ background: '#fff', border: `1px solid ${colors.border}`, color: colors.text })}>✏️ Zapsat ručně</button>
                       {!it.cancelled && (
                         <button onClick={() => openResendModal(it, 'cancel')} title="Zrušit tuto službu (odešle storno email dodavateli)"
                           style={btn({ background: '#fee2e2', border: '1px solid #dc2626', color: '#dc2626' })}>🚫</button>
@@ -4751,6 +4618,7 @@ export default function OfferDetail({ offerId, navigate, colors, userRole, userE
                           style={btn({ background: '#dc2626', border: '1px solid #dc2626', color: '#fff', fontSize: 11, fontWeight: 600 })}>ZRUŠENO ✕</button>
                       )}
                     </div>
+                    <ItemSendStatus offer={offerLive} item={it} colors={colors} />
 
                     {/* ŘÁDEK 5 – zápisy, uvnitř karty */}
                     {notesVisible && (
