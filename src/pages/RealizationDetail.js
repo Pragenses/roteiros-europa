@@ -19,6 +19,7 @@ import { getDocs, collection } from 'firebase/firestore';
 import { INVOICE_STATUS, compareInvoice, invoiceOf, saveInvoice, uploadInvoiceFile, removeInvoiceFile, paidDeposits } from '../lib/hotelInvoice';
 import DepositRows from '../components/DepositRows';
 import { BOOKING_STATUS, statusStyle, displayStatus, setItemStatus, fmtStatusAt } from '../lib/bookingStatus';
+import { SendMailModal, ManualLogModal, RoomingListPanel } from '../components/SupplierMail';
 
 // Přehled jedné akce v Realizaci. Všechno se čte ŽIVĚ z nabídky
 // (offers/<id>) — žádná kopie. Upravuje se v nabídce („Otevřít nabídku“);
@@ -29,6 +30,9 @@ import { BOOKING_STATUS, statusStyle, displayStatus, setItemStatus, fmtStatusAt 
 
 export default function RealizationDetail({ offerId, navigate, colors }) {
   const [offer, setOffer] = useState(undefined);
+  // Rooming list: okno odeslání / ručního zápisu (stejné jako v nabídce).
+  const [rlSend, setRlSend] = useState(null);     // itemId
+  const [rlManual, setRlManual] = useState(null); // itemId
   // Kurzy z Nastavení → „💱 Kurzy měn“ — stejné jako v nabídce.
   const [rates, setRates] = useState(DEFAULT_RATES);
   const [ratesDate, setRatesDate] = useState('');
@@ -215,6 +219,17 @@ export default function RealizationDetail({ offerId, navigate, colors }) {
         );
       })()}
 
+      <RoomingListPanel offer={offer} offerId={offerId} items={offer.items || []} colors={colors} showHotels
+        onSend={h => setRlSend(h.id)} onManual={h => setRlManual(h.id)} />
+      {rlSend !== null && (() => {
+        const it = (offer.items || []).find(x => String(x.id) === String(rlSend));
+        return it ? <SendMailModal offer={offer} offerId={offerId} item={it} kind="rooming" colors={colors} onClose={() => setRlSend(null)} /> : null;
+      })()}
+      {rlManual !== null && (() => {
+        const it = (offer.items || []).find(x => String(x.id) === String(rlManual));
+        return it ? <ManualLogModal offer={offer} offerId={offerId} item={it} defaultKind="rooming" kinds={['rooming']} colors={colors} onClose={() => setRlManual(null)} /> : null;
+      })()}
+
       <ServicesByKind offerId={offerId} colors={colors} card={card} cnt={cnt} itemsCount={items.length}
         byKind={byKind} kindOrder={kindOrder} nLate={nLate} nWarn={nWarn} nNoKind={nNoKind} nSuggest={nSuggest} rowsK={rowsK} />
 
@@ -225,7 +240,7 @@ export default function RealizationDetail({ offerId, navigate, colors }) {
       <DepositsBlock offer={offer} offerId={offerId} navigate={navigate} colors={colors} card={card} />
 
       <div style={{ ...card, background: '#F7F6F3', color: colors.muted, fontSize: 13 }}>
-        Další kroky Realizace (připravujeme): platby od klienta · kontrola faktur hotelů · rooming list · vouchery · kontrolní seznam před odjezdem.
+        Další kroky Realizace (připravujeme): platby od klienta · kontrola faktur hotelů · vouchery · kontrolní seznam před odjezdem.
       </div>
     </div>
   );
