@@ -7,6 +7,7 @@ import { nameFromWeb, verifyOfferHotel, judgeMatches, webCheckCard, reassessCard
 import { findDuplicateGroups, buildMerged } from '../lib/hotelMerge';
 import { collectLinks, cardSummary, newEmailsForCard, groupMaybe, cityKey, normName as linkNormName, nameMatches, isPortalEmail, isCentralCard } from '../lib/hotelLinks';
 import { onAuthStateChanged } from 'firebase/auth';
+import { SIGNATURES, signatureForLogin } from '../lib/signatures';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // TLD deliberately restricted to lowercase letters only: when hotel entries are pasted with
@@ -470,59 +471,7 @@ function buildCardSuggestions(rows) {
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PODPISY
-//
-// Podpis se do textu emailu nevepisuje natvrdo — v šabloně je jen značka
-// {{signature}} a doplní se až při odeslání, stejně jako název skupiny nebo
-// termíny. Díky tomu se dá odesílatel přepnout, aniž by se sahalo do textu.
-//
-// Úprava podpisu = úprava `html` níže. Řádky se oddělují <br>.
-// `logins` jsou emaily, podle kterých se podpis vybere sám po přihlášení.
-// ─────────────────────────────────────────────────────────────────────────────
-const COMPANY_LINES =
-  `TOUR PRAGENSES, PRAGENSES s.r.o.<br>` +
-  `Lipnická 688, Praha 9 - Kyje, Czech Republic<br>`;
-
-const SIGNATURES = [
-  {
-    id: 'helena',
-    label: 'Helena Dlasková',
-    logins: ['helena.maria.brito@gmail.com'],
-    html:
-      `<b>Helena Dlasková, sales</b><br>` +
-      COMPANY_LINES +
-      `Tlf - whatsapp : +420 777 079 997<br>` +
-      `VAT: CZ284 45 961`,
-  },
-  {
-    id: 'filip',
-    label: 'Filip Dlask',
-    logins: ['filipdlask@gmail.com'],
-    // Vlastní rozpis řádků — schválně nepoužívá COMPANY_LINES, aby šel
-    // Filipův podpis měnit bez dopadu na Helenin.
-    html:
-      `<b>Filip Dlask</b><br>` +
-      `<b>TOUR PRAGENSES | PRAGENSES s.r.o.</b><br>` +
-      `Lipnická 688, Prague 9 – Kyje<br>` +
-      `Czech Republic<br>` +
-      `<br>` +
-      `Tel. / WhatsApp: +420 777 079 997<br>` +
-      `Alt. WhatsApp: +420 776 007 593<br>` +
-      `<br>` +
-      `VAT ID: CZ28445961`,
-  },
-];
-
-const DEFAULT_SIGNATURE = 'helena';
-
-// Podle přihlášeného účtu vybere podpis. Když účet v seznamu není,
-// zůstane výchozí — nikdy se nevrátí prázdno.
-function signatureForLogin(email) {
-  const e = String(email || '').toLowerCase().trim();
-  const hit = SIGNATURES.find(s => s.logins.includes(e));
-  return hit ? hit.id : DEFAULT_SIGNATURE;
-}
+// PODPISY — přesunuty do src/lib/signatures.js (sdílené s nabídkou).
 
 const DEFAULT_TEMPLATE = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;max-width:650px">
 <p>Dear Sir or Madam,</p>
