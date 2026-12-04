@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { roomingMissing, localYmd } from '../lib/mailLog';
 import { db } from '../lib/firebase';
 import { collection, getDocs, doc, updateDoc, getDoc, setDoc } from 'firebase/firestore';
 import { PEOPLE, personByCode, codeForEmail } from '../lib/people';
@@ -378,6 +379,12 @@ export default function Dashboard({ navigate, colors, userRole, userEmail }) {
               if (diff <= 14) hTasks.push({ kind: 'cancellation', offerId: offer.id, offerName: offer.name, hotelName: item.name, date: item.cancellationDeadline, diff });
             }
           });
+        });
+        // Rooming list chybí — zhruba měsíc před příjezdem (lib/mailLog.js).
+        const todayYmd = localYmd();
+        allOffers.forEach(offer => {
+          const miss = roomingMissing(offer, todayYmd);
+          if (miss) hTasks.push({ kind: 'rooming', offerId: offer.id, offerName: [offer.offerNumber, offer.name].filter(Boolean).join(' · '), hotelName: `Chybí rooming list — příjezd ${miss.start.split('-').reverse().join('.')}`, date: miss.start, diff: miss.days });
         });
         hTasks.sort((a, b) => a.diff - b.diff);
         setHotelTasks(hTasks);
@@ -812,9 +819,9 @@ export default function Dashboard({ navigate, colors, userRole, userEmail }) {
               <div key={'h' + i} onClick={() => navigate('offer-detail', { offerId: t.offerId })}
                 style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', background: colors.white, borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: t.diff < 0 ? '#7f1d1d' : '#854f0b', width: 80, flexShrink: 0 }}>
-                  {t.diff < 0 ? `${-t.diff}d po termínu` : t.diff === 0 ? 'DNES' : `za ${t.diff}d`}
+                  {t.kind === 'rooming' ? (t.diff === 0 ? 'příjezd DNES' : `příjezd za ${t.diff}d`) : t.diff < 0 ? `${-t.diff}d po termínu` : t.diff === 0 ? 'DNES' : `za ${t.diff}d`}
                 </span>
-                <span style={{ color: colors.muted, width: 90, flexShrink: 0 }}>{t.kind === 'option' ? 'Opce' : 'Storno lhůta'}</span>
+                <span style={{ color: colors.muted, width: 90, flexShrink: 0 }}>{t.kind === 'option' ? 'Opce' : t.kind === 'rooming' ? '🛏 Rooming list' : 'Storno lhůta'}</span>
                 <span style={{ flex: 1, fontWeight: 600, color: colors.text }}>{t.hotelName}</span>
                 <span style={{ color: colors.muted, fontSize: 12 }}>{t.offerName}</span>
               </div>
