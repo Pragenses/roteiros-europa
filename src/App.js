@@ -35,6 +35,7 @@ import Settings from './pages/Settings';
 import Import from './pages/Import';
 import Realization from './pages/Realization';
 import RealizationDetail from './pages/RealizationDetail';
+import Inbox from './pages/Inbox';
 
 const COLORS = {
   primary: '#1a3a5c',
@@ -70,6 +71,7 @@ const NAV = [
   { id: 'realization', label: 'Realization – Operations', icon: '🧭', ownerOnly: true },
   { id: 'offers', label: 'Offers', icon: '◫' },
   { id: 'offers-workflow', label: 'Offers workflow', icon: '📌' },
+  { id: 'inbox',     label: 'Sběrnice',  icon: '📥' },
   { id: 'providers', label: 'Providers', icon: '◎' },
   { id: 'hotels',    label: 'Hotels',    icon: '🏨' },
   { id: 'bus',       label: 'Bus',       icon: '🚌' },
@@ -355,6 +357,7 @@ export default function App() {
     if (page === 'declined')  return <Declined navigate={navigate} colors={COLORS} />;
     if (page === 'history')   return <History navigate={navigate} colors={COLORS} />;
     if (page === 'settings')  return <Settings colors={COLORS} userRole={userRole} />;
+    if (page === 'inbox')     return <Inbox colors={COLORS} navigate={navigate} isMobile={isMobile} />;
     if (page === 'import')    return <Import colors={COLORS} />;
     if (page === 'realization' && userRole === 'owner') return <Realization navigate={navigate} colors={COLORS} />;
     if (page === 'realization-detail' && userRole === 'owner') return <RealizationDetail offerId={parseHash().id} navigate={navigate} colors={COLORS} />;
