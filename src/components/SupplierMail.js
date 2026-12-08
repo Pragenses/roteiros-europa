@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { auth } from '../lib/firebase';
+import { mailerHeaders } from '../lib/mailerAuth';
 import { PEOPLE } from '../lib/people';
 import { ALL_SIGNATURES, DEFAULT_SIGNATURE, signatureHtml, signatureText } from '../lib/signatures';
 import { dragHasFiles, filesFromDrop } from '../lib/dropFiles';
@@ -192,7 +193,7 @@ export function SendMailModal({ offer, offerId, item, kind, colors, onClose, onC
       }
       const res = await fetch('https://tour-pragenses.com/mailer.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await mailerHeaders(),
         body: JSON.stringify({ recipients: recipients.map(email => ({ email })), subject, body: bodyToHtml(text, sigHtml), from, attachments }),
       });
       const data = await res.json();
