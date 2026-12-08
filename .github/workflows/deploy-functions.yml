@@ -30,7 +30,8 @@ jobs:
         run: npm install --prefix functions --no-audit --no-fund
 
       - name: Kontrola, že se program dá načíst
-        run: node --input-type=module -e "import('./functions/shared/calendarFeed.js').then(m => { const f = m.buildFeeds({ offers: [], orders: [] }); if (!f.storna) throw new Error('chyba'); console.log('OK'); })"
+        run: |
+          node --input-type=module -e "import('./functions/shared/calendarFeed.js').then(m => { const f = m.buildFeeds({ offers: [], orders: [] }); if (!f.storna) throw new Error('chyba'); console.log('OK'); })"
 
       - name: Nasadit do Firebase
         env:
