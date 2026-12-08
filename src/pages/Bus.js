@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { db } from '../lib/firebase';
+import { mailerHeaders } from '../lib/mailerAuth';
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { translateToEnglish } from '../lib/ai';
 
@@ -349,7 +350,7 @@ export default function Bus({ navigate, colors, navParams }) {
     try {
       const res = await fetch('https://tour-pragenses.com/mailer.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await mailerHeaders(),
         body: JSON.stringify({ recipients: [...sel.map(h => ({ email: h.email, name: h.name||h.email })), ...(extraEmail.trim() ? [{ email: extraEmail.trim(), name: 'Extra' }] : [])], subject, body, from: senderFrom }),
       });
       const data = await res.json();
@@ -725,7 +726,7 @@ export default function Bus({ navigate, colors, navParams }) {
               {sending ? sendProgress || 'Připravuji...' : `✉ Odeslat na ${selected.length} dopravce`}
             </button>
             <button onClick={async () => {
-              const r = await fetch('https://tour-pragenses.com/mailer.php', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:'info@tour-pragenses.com',subject:'Test z aplikace',body:'Test'})});
+              const r = await fetch('https://tour-pragenses.com/mailer.php', {method:'POST',headers:await mailerHeaders(),body:JSON.stringify({to:'info@tour-pragenses.com',subject:'Test z aplikace',body:'Test'})});
               const d = await r.json();
               alert(JSON.stringify(d));
             }} style={{ ...btn('#888'), fontSize: 12, padding: '6px 12px' }}>🔧 Test</button>

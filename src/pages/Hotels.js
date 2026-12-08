@@ -1,6 +1,7 @@
 // force-rebuild-ai-propojeni
 import React, { useState, useEffect, useCallback } from 'react';
 import { db, auth } from '../lib/firebase';
+import { mailerHeaders } from '../lib/mailerAuth';
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, setDoc, serverTimestamp, writeBatch, getDoc } from 'firebase/firestore';
 import { looksGlued, planEmailFix, planNameFix } from '../lib/hotelAutoFix';
 import { nameFromWeb, verifyOfferHotel, judgeMatches, webCheckCard, reassessCard, equipCheckCard, EQUIP_KEYS, EMAIL_TYPES, setAiStatusListener, DEFAULT_CRITERIA } from '../lib/hotelAi';
@@ -2893,7 +2894,7 @@ export default function Hotels({ navigate, colors, navParams }) {
     try {
       const res = await fetch('https://tour-pragenses.com/mailer.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await mailerHeaders(),
         body: JSON.stringify({ recipients: [...sel.map(h => ({ email: h.email, name: h.name||h.email })), ...extraValid.map(e => ({ email: e, name: e }))], subject, body, from: senderFrom }),
       });
       const data = await res.json();

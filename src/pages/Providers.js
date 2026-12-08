@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { db } from '../lib/firebase';
+import { mailerHeaders } from '../lib/mailerAuth';
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { parseProviderText, aiFillProviderFree, translateToEnglish } from '../lib/ai';
 
@@ -230,7 +231,7 @@ export default function Providers({ navigate, colors, navParams }) {
     try {
       const res = await fetch('https://tour-pragenses.com/mailer.php', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await mailerHeaders(),
         body: JSON.stringify({ recipients: recipients.map(r => ({ email: r.email, name: r.name })), subject, body: emailBody, from: senderFrom }),
       });
       const data = await res.json();
