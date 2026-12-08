@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # ověření GitHubu u Googlu bez klíče (Workload Identity Federation)
 
 jobs:
   deploy-functions:
@@ -33,11 +34,15 @@ jobs:
         run: |
           node --input-type=module -e "import('./functions/shared/calendarFeed.js').then(m => { const f = m.buildFeeds({ offers: [], orders: [] }); if (!f.storna) throw new Error('chyba'); console.log('OK'); })"
 
+      # Přihlášení do Google BEZ klíče: Google ověří, že běh pochází z tohoto
+      # repozitáře (pool „github“, poskytovatel „github-provider“, podmínka
+      # na repozitář Pragenses/roteiros-europa), a dovolí použít pomocníka
+      # github-deploy. Žádný tajný soubor neexistuje.
+      - name: Přihlásit do Google (bez klíče)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/1067487729799/locations/global/workloadIdentityPools/github/providers/github-provider
+          service_account: github-deploy@roteiros-europa.iam.gserviceaccount.com
+
       - name: Nasadit do Firebase
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: |
-          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then echo "Chybí tajný klíč FIREBASE_SERVICE_ACCOUNT v nastavení GitHubu."; exit 1; fi
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
-          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npx --yes firebase-tools@13.29.1 deploy --only functions --project roteiros-europa --non-interactive --force
+        run: npx --yes firebase-tools@13.29.1 deploy --only functions --project roteiros-europa --non-interactive --force
