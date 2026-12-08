@@ -4,6 +4,7 @@ import { doc, getDoc, setDoc, collection, getDocs, updateDoc } from 'firebase/fi
 import { normalizeClientCode, yearTwoDigits } from '../lib/offerNumber';
 import RatesSettings from '../components/RatesSettings';
 import CalendarFeedsSettings from '../components/CalendarFeedsSettings';
+import MailInboxSettings from '../components/MailInboxSettings';
 import BackupDialog from '../components/BackupDialog';
 import { canBackup } from '../lib/backup';
 
@@ -533,6 +534,9 @@ export default function Settings({ colors, userRole }) {
 
       {/* Kalendáře do telefonu – odkazy má každý své, interval mění jen vlastníci */}
       <CalendarFeedsSettings colors={colors} canEdit={userRole === 'owner'} />
+
+      {/* 📥 Sběrnice – přístup ke schránce reservas21@ a automatické stahování */}
+      <MailInboxSettings colors={colors} canEdit={userRole === 'owner'} />
     </div>
   );
 }
